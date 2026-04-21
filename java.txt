@@ -1,0 +1,99 @@
+// ===== IMPORTS =====
+require("dotenv").config();
+const express = require("express");
+const mongoose = require("mongoose");
+const bcrypt = require("bcrypt");
+const jwt = require("jsonwebtoken");
+const cors = require("cors");
+
+const app = express();
+app.use(express.json());
+app.use(cors());
+
+// ===== DATABASE =====
+mongoose.connect(process.env.MONGO_URI)
+.then(() => console.log("DB connected"))
+.catch(err => console.log(err));
+
+// ===== MODELS =====
+const User = mongoose.model("User", {
+    username: String,
+    password: String,
+    isPremium: { type: Boolean, default: false },
+    isAdmin: { type: Boolean, default: false }
+});
+
+const Lesson = mongoose.model("Lesson", {
+    title: String,
+    content: String,
+    premium: Boolean
+});
+
+// ===== AUTH MIDDLEWARE =====
+function auth(req, res, next) {
+    try {
+        const token = req.headers.authorization;
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        req.user = decoded;
+        next();
+    } catch {
+        res.status(401).send("Unauthorized");
+    }
+}
+
+// ===== ROUTES =====
+
+// Register
+app.post("/register", async (req, res) => {
+    const hash = await bcrypt.hash(req.body.password, 10);
+    const user = new User({ username: req.body.username, password: hash });
+    await user.save();
+    res.send("User created");
+});
+
+// Login
+app.post("/login", async (req, res) => {
+    const user = await User.findOne({ username: req.body.username });
+    if (!user) return res.status(400).send("User not found");
+
+    const valid = await bcrypt.compare(req.body.password, user.password);
+    if (!valid) return res.status(400).send("Wrong password");
+
+    const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET);
+    res.json({ token });
+});
+
+// Get lessons
+app.get("/lessons", async (req, res) => {
+    const lessons = await Lesson.find();
+    res.json(lessons);
+});
+
+// Get single lesson (locked system)
+app.get("/lesson/:id", auth, async (req, res) => {
+    const user = await User.findById(req.user.id);
+    const lesson = await Lesson.findById(req.params.id);
+
+    if (lesson.premium && !user.isPremium) {
+        return res.status(403).send("Premium required");
+    }
+
+    res.json(lesson);
+});
+
+// Unlock premium (after PayPal)
+app.post("/unlock", auth, async (req, res) => {
+    await User.findByIdAndUpdate(req.user.id, { isPremium: true });
+    res.send("Premium unlocked");
+});
+
+// Admin add lesson
+app.post("/admin/add-lesson", async (req, res) => {
+    const lesson = new Lesson(req.body);
+    await lesson.save();
+    res.send("Lesson added");
+});
+
+// ===== START SERVER =====
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log("Server running on port " + PORT));
